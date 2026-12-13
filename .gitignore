@@ -1,0 +1,13 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform.tfvars
+
+# 本地 SSH known_hosts（每次重建 IP / host key 都会变）
+.ssh_known_hosts
+
+# macOS
+.DS_Store
