@@ -100,11 +100,11 @@ $ uptime                   # 运行时间 和 load average
 ### 实验 2：每个命令背后都是系统调用
 
 ```bash
-$ strace -c ls /           # -c：统计 ls 用了哪些系统调用、各多少次
-$ strace -e trace=openat,getdents64,write ls / 2>&1 | tail -15
+$ strace ls /              # 每一行是一次系统调用：名字(参数) = 返回值
+$ strace -c ls /           # -c：只看统计，用了哪些系统调用、各多少次
 ```
 
-观察：
+在 `strace ls /` 的输出里找这几行（输出很长，往上翻一下）：
 - `openat(..., "/", O_RDONLY|O_DIRECTORY)` —— 打开目录
 - `getdents64(...)` —— 读取目录项（这才是 "列目录" 的真正动作）
 - `write(1, "bin\nboot\n...", ...)` —— 把结果写到 fd 1（标准输出）
@@ -116,7 +116,7 @@ $ strace -e trace=openat,getdents64,write ls / 2>&1 | tail -15
 $ cd ~/linux-deep-dive/00-setup-and-overview/labs
 $ gcc -o hello hello.c
 $ ./hello
-$ strace ./hello 2>&1 | tail -5    # 两次输出各对应一个 write() 系统调用
+$ strace ./hello                   # 看最后几行：两次输出各对应一个 write()
 $ ltrace ./hello                   # ltrace 跟踪的是库函数调用：能看到 printf
 $ ./hello > out.txt && cat out.txt # 顺序变了吗？为什么？（hello.c 底部有提示）
 ```
@@ -125,13 +125,13 @@ $ ./hello > out.txt && cat out.txt # 顺序变了吗？为什么？（hello.c �
 
 ```bash
 $ ls -l /proc/cpuinfo /proc/meminfo   # 大小显示为 0，但 cat 却有内容
-$ cat /proc/meminfo | head -5
+$ head -5 /proc/meminfo
 $ cat /proc/cmdline                   # 内核启动参数（GRUB 传进来的，模块 05）
 $ cat /proc/version
 $ echo $$                             # 当前 shell 的进程号 PID
 $ ls /proc/$$                         # 这个进程的一切：内存映射、打开的文件、环境变量…
 $ ls -l /proc/$$/fd                   # 当前 shell 打开的文件描述符：0 1 2 指向哪？
-$ cat /proc/$$/status | head -10
+$ head /proc/$$/status
 $ ls /sys/block/                      # 块设备
 $ cat /sys/block/nvme1n1/size         # 扇区数（×512 = 字节数，算算是不是 5 GiB）
 $ df -h /proc /sys                    # 它们是什么文件系统？
@@ -140,8 +140,10 @@ $ df -h /proc /sys                    # 它们是什么文件系统？
 **关键理解**：`/proc` 和 `/sys` 不在磁盘上。它们是**虚拟文件系统**，你每次 `read` 时，内核**现场生成**内容。这就是为什么大小是 0、为什么内容每次都可能不同。很多监控工具（`top`、`free`、`ps`）其实就是在读 `/proc`：
 
 ```bash
-$ strace -e trace=openat free 2>&1 | grep proc
+$ strace -e openat free      # -e openat：只看"打开文件"这一种系统调用
 ```
+
+在输出里找 `/proc/meminfo`——`free` 的数字就是从这里读出来的。
 
 ### 实验 4：shell 是怎么找到并运行命令的
 
@@ -151,10 +153,18 @@ $ type -a echo              # 同名的可能不止一个
 $ echo $PATH                # 外部命令按这个顺序在目录里找
 $ file /usr/bin/ls          # ELF 可执行文件
 $ ldd /usr/bin/ls           # 它依赖哪些动态库
-$ strace -f -e trace=execve bash -c 'ls / > /dev/null'
 ```
 
-最后一条能看到：bash 先被 `execve` 执行，然后 bash 又 `execve("/usr/bin/ls", ...)`。在 Linux 上"运行一个程序" = `fork`（复制出一个子进程）+ `execve`（把子进程替换成新程序）。模块 06 会深入。
+再看看"运行一个命令"时进程之间的关系：
+
+```bash
+$ echo $$                   # 当前 shell 的 PID
+$ sleep 300 &               # 后台运行一个命令
+$ ps -f                     # 看 sleep 那一行的 PPID（父进程 ID）——就是你的 shell
+$ kill %1                   # 结束它
+```
+
+在 Linux 上"运行一个程序" = shell 先 `fork`（复制出一个子进程），子进程再 `execve`（把自己替换成 `sleep` 程序）。所以每个命令都是 shell 的子进程。模块 06 会深入。
 
 **为什么 `cd` 必须是内建命令？** 想一想：如果 `cd` 是一个独立程序，它在子进程里改了"当前目录"，对父进程 shell 有影响吗？
 
@@ -163,13 +173,20 @@ $ strace -f -e trace=execve bash -c 'ls / > /dev/null'
 实例怎么知道自己的 ID、IP、所在可用区？通过一个只有实例内部能访问的特殊地址：
 
 ```bash
-$ curl -s -o /dev/null -w '%{http_code}\n' http://169.254.169.254/latest/meta-data/   # 401：我们强制了 IMDSv2
-$ TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token \
-    -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
-$ curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id; echo
-$ curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone; echo
-$ curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/user-data | head
+$ curl -i http://169.254.169.254/latest/meta-data/      # -i 显示响应头：第一行是 401 Unauthorized
 ```
+
+我们强制了 IMDSv2：必须先用 PUT 请求拿一个 token，之后每次请求带上它（这是 AWS 文档里的标准写法）：
+
+```bash
+$ TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+$ echo $TOKEN
+$ curl -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/
+$ curl -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id
+$ curl -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/user-data
+```
+
+（输出末尾没有换行，所以提示符会紧跟在后面，不是出错。）
 
 最后一条：这就是 `infra/user_data.sh`——cloud-init 正是从这里取到脚本并执行的。日志在 `/var/log/cloud-init-output.log`。
 
